@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF 圧縮・最適化ツール</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- pdf-lib for creating PDFs -->
+    <script src="https://unpkg.com/pdf-lib/dist/pdf-lib.min.js"></script>
+    <!-- pdf.js for rendering PDFs -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;700&display=swap');
+        body {
+            font-family: 'Noto Sans JP', sans-serif;
+            background-color: #f7f7f7;
+        }
+        .drag-area.active {
+            border-color: #4a5568;
+            background-color: #edf2f7;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-4">
+
+    <div class="max-w-2xl w-full bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl font-bold text-gray-800 mb-2">PDF 圧縮</h1>
+            <p class="text-gray-500 italic text-sm">「もったいない」の精神で、データをスマートに包み直す</p>
+        </header>
+
+        <!-- Drop Area -->
+        <div id="drop-area" class="drag-area border-2 border-dashed border-gray-300 rounded-xl p-10 text-center cursor-pointer transition-all hover:border-gray-500 mb-6">
+            <div class="mb-4 flex justify-center text-gray-400">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-16 w-16" fill="none" viewbox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                </svg>
+            </div>
+            <p class="text-lg text-gray-600 font-medium">PDFファイルをここにドロップ</p>
+            <p class="text-sm text-gray-400 mt-2">または、クリックしてファイルを選択</p>
+            <input type="file" id="file-input" accept="application/pdf" class="hidden">
+        </div>
+
+        <!-- Settings -->
+        <div id="settings" class="hidden space-y-4 mb-6">
+            <div class="flex items-center justify-between">
+                <label class="text-sm font-bold text-gray-700">圧縮品質: <span id="quality-val">70</span>%</label>
+                <input type="range" id="quality-range" min="10" max="100" value="70" class="w-2/3 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-gray-700">
+            </div>
+            <p class="text-xs text-gray-500">※ 5MBを超える場合は、自動的に品質を調整して再試行します。</p>
+        </div>
+
+        <!-- Status -->
+        <div id="status" class="hidden">
+            <div class="flex items-center justify-between mb-2">
+                <span id="status-text" class="text-sm font-medium text-gray-700">処理中...</span>
+                <span id="progress-text" class="text-xs text-gray-500">0%</span>
+            </div>
+            <div class="w-full bg-gray-200 rounded-full h-2.5">
+                <div id="progress-bar" class="bg-gray-700 h-2.5 rounded-full" style="width: 0%"></div>
+            </div>
+        </div>
+
+        <!-- Result -->
+        <div id="result" class="hidden mt-6 p-4 bg-green-50 border border-green-200 rounded-lg text-center">
+            <p class="text-green-800 font-bold mb-2">圧縮が完了しました！</p>
+            <div class="text-sm text-green-700 mb-4">
+                サイズ: <span id="original-size"></span> → <span id="final-size" class="font-bold"></span>
+            </div>
+            <button id="download-btn" class="w-full bg-gray-800 hover:bg-black text-white font-bold py-3 px-6 rounded-lg transition-colors flex items-center justify-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewbox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                PDFをダウンロード
+            </button>
+        </div>
+
+        <footer class="mt-8 text-center text-[10px] text-gray-400 uppercase tracking-widest">
+            Browser-side processing • Privacy First
+        </footer>
+    </div>
+
+    <script>
+        // PDF.js Worker initialization
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        const dropArea = document.getElementById('drop-area');
+        const fileInput = document.getElementById('file-input');
+        const settings = document.getElementById('settings');
+        const status = document.getElementById('status');
+        const statusText = document.getElementById('status-text');
+        const progressText = document.getElementById('progress-text');
+        const progressBar = document.getElementById('progress-bar');
+        const result = document.getElementById('result');
+        const qualityRange = document.getElementById('quality-range');
+        const qualityVal = document.getElementById('quality-val');
+        const downloadBtn = document.getElementById('download-btn');
+
+        let originalFile = null;
+        let compressedBlob = null;
+
+        // UI Events
+        qualityRange.oninput = (e) => qualityVal.innerText = e.target.value;
+        dropArea.onclick = () => fileInput.click();
+        
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropArea.addEventListener(eventName, e => {
+                e.preventDefault();
+                e.stopPropagation();
+            }, false);
+        });
+
+        dropArea.ondragover = () => dropArea.classList.add('active');
+        dropArea.ondragleave = () => dropArea.classList.remove('active');
+        dropArea.ondrop = (e) => {
+            dropArea.classList.remove('active');
+            const files = e.dataTransfer.files;
+            if (files.length) handleFile(files[0]);
+        };
+
+        fileInput.onchange = (e) => {
+            if (e.target.files.length) handleFile(e.target.files[0]);
+        };
+
+        function formatSize(bytes) {
+            if (bytes === 0) return '0 Bytes';
+            const k = 1024;
+            const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+        }
+
+        async function handleFile(file) {
+            if (file.type !== 'application/pdf') {
+                alert('PDFファイルを選択してください。');
+                return;
+            }
+            originalFile = file;
+            settings.classList.remove('hidden');
+            result.classList.add('hidden');
+            
+            compressPDF();
+        }
+
+        async function compressPDF() {
+            const quality = parseInt(qualityRange.value) / 100;
+            status.classList.remove('hidden');
+            statusText.innerText = "PDFを解析中...";
+            progressBar.style.width = '0%';
+            progressText.innerText = '0%';
+
+            try {
+                const arrayBuffer = await originalFile.arrayBuffer();
+                const pdf = await pdfjsLib.getDocument({data: arrayBuffer}).promise;
+                const totalPages = pdf.numPages;
+                
+                const outPdfDoc = await PDFLib.PDFDocument.create();
+                
+                for (let i = 1; i <= totalPages; i++) {
+                    statusText.innerText = `ページ ${i} / ${totalPages} を最適化中...`;
+                    const page = await pdf.getPage(i);
+                    
+                    // Render page to canvas
+                    const viewport = page.getViewport({scale: 2.0}); // Scale 2.0 for decent quality
+                    const canvas = document.createElement('canvas');
+                    const context = canvas.getContext('2d');
+                    canvas.height = viewport.height;
+                    canvas.width = viewport.width;
+
+                    await page.render({canvasContext: context, viewport: viewport}).promise;
+
+                    // Convert canvas to compressed JPEG
+                    const imgData = canvas.toDataURL('image/jpeg', quality);
+                    const img = await outPdfDoc.embedJpg(imgData);
+
+                    // Create new page in output PDF
+                    const newPage = outPdfDoc.addPage([viewport.width, viewport.height]);
+                    newPage.drawImage(img, {
+                        x: 0,
+                        y: 0,
+                        width: viewport.width,
+                        height: viewport.height,
+                    });
+
+                    // Update Progress
+                    const p = Math.round((i / totalPages) * 100);
+                    progressBar.style.width = p + '%';
+                    progressText.innerText = p + '%';
+                }
+
+                statusText.innerText = "最終仕上げ中...";
+                const pdfBytes = await outPdfDoc.save();
+                compressedBlob = new Blob([pdfBytes], {type: 'application/pdf'});
+
+                // Check if size is over 5MB and auto-retry if needed (but prevent infinite loop)
+                const limit = 5 * 1024 * 1024;
+                if (compressedBlob.size > limit && quality > 0.1) {
+                    statusText.innerText = "サイズが5MBを超えたため、さらに圧縮率を高めて再試行します...";
+                    qualityRange.value = Math.max(10, parseInt(qualityRange.value) - 15);
+                    qualityVal.innerText = qualityRange.value;
+                    setTimeout(compressPDF, 1000);
+                    return;
+                }
+
+                showResult(pdfBytes.length);
+
+            } catch (err) {
+                console.error(err);
+                statusText.innerText = "エラーが発生しました。";
+                statusText.classList.add('text-red-500');
+            }
+        }
+
+        function showResult(newSize) {
+            status.classList.add('hidden');
+            result.classList.remove('hidden');
+            document.getElementById('original-size').innerText = formatSize(originalFile.size);
+            document.getElementById('final-size').innerText = formatSize(newSize);
+
+            downloadBtn.onclick = () => {
+                const url = URL.createObjectURL(compressedBlob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `compressed_${originalFile.name}`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            };
+        }
+    </script>
+</body>
+</html>
